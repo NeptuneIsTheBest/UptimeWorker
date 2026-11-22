@@ -177,11 +177,13 @@
   font-size: 12px;
   margin-top: 16px;
 }
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   .performance-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
+}
+@media (max-width: 760px) {
   .performance-controls,
   .performance-estimates {
     padding: 18px;

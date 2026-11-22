@@ -1,5 +1,6 @@
 import { DEFAULT_PERFORMANCE } from '../../../src/shared/settings/performance';
 import { test, expect } from '../support/fixtures';
+import { bounds } from '../support/layout';
 import type { GlobalSettings } from '../../../src/shared/settings/types';
 
 test('advanced monitor options persist and remain usable on mobile', async ({ page }) => {
@@ -46,6 +47,37 @@ test('advanced monitor options persist and remain usable on mobile', async ({ pa
   await dialog.getByLabel('必须包含').fill('healthy\n服务正常');
   await dialog.getByLabel('不能包含').fill('error\n维护中');
   await dialog.getByLabel('忽略大小写').check();
+  const headerName = dialog.getByLabel('请求头名称 1');
+  const headerValue = dialog.getByLabel('请求头值 1');
+  for (const [width, height] of [
+    [390, 844],
+    [667, 375],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await headerName.focus();
+    await page.keyboard.press('Tab');
+    await expect(headerValue).toBeFocused();
+    await expect(headerValue).toHaveValue('Bearer private-value');
+    await expect(dialog.getByLabel('服务名称')).toHaveValue('高级 API');
+    const [name, value, method, range] = await Promise.all([
+      bounds(headerName),
+      bounds(headerValue),
+      bounds(dialog.getByLabel('请求方法')),
+      bounds(dialog.locator('.range-input')),
+    ]);
+    if (width === 390) {
+      expect(value.top).toBeGreaterThanOrEqual(name.bottom);
+      expect(range.top).toBeGreaterThanOrEqual(method.bottom);
+    } else {
+      expect(value.left).toBeGreaterThanOrEqual(name.right);
+      expect(range.left).toBeGreaterThanOrEqual(method.right);
+    }
+    await expect(dialog.locator('.modal-heading')).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole('button', { name: '保存监控' })).toBeInViewport({ ratio: 1 });
+    expect(await dialog.locator('.modal-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+  }
   const saved = page.waitForResponse(
     (r) => r.url().endsWith('/api/admin/monitors') && r.request().method() === 'POST',
   );

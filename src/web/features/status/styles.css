@@ -99,6 +99,7 @@
 }
 .section-heading {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
@@ -123,8 +124,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 .filter-controls select {
+  min-width: 0;
+  max-width: min(100%, 30ch);
+  text-overflow: ellipsis;
   padding: 7px 10px;
   font-size: 12px;
   border: 1px solid var(--field-line);
@@ -133,6 +139,8 @@
 }
 .search-box {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   background: var(--surface);
@@ -234,7 +242,6 @@
   }
   .section-heading {
     margin-bottom: 8px;
-    flex-wrap: wrap;
     gap: 10px;
   }
   .services-section > .section-heading {
@@ -255,8 +262,8 @@
     font-size: 16px;
   }
   .filter-controls select {
-    min-width: 0;
     width: 100%;
+    max-width: 100%;
     min-height: 44px;
     font-size: 14px;
   }

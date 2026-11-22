@@ -8,7 +8,7 @@
 .monitor-card,
 .monitor-columns {
   display: grid;
-  grid-template-columns: minmax(160px, 1.1fr) minmax(220px, 2fr) 88px 104px 112px;
+  grid-template-columns: minmax(160px, 1.1fr) minmax(270px, 2fr) 88px 104px 112px;
   align-items: center;
   gap: 20px;
   padding: 16px 20px;
@@ -22,6 +22,18 @@
 }
 .monitor-columns > :nth-child(n + 3) {
   text-align: right;
+}
+.monitor-card {
+  grid-template-areas: 'service history latency uptime status';
+}
+.monitor-title-group {
+  grid-area: service;
+}
+.monitor-latency {
+  grid-area: latency;
+}
+.monitor-uptime {
+  grid-area: uptime;
 }
 .monitor-card + .monitor-card {
   border-top: 1px solid var(--line);
@@ -52,6 +64,7 @@
   height: 18px;
 }
 .monitor-name {
+  max-width: 100%;
   font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -67,6 +80,7 @@
   align-items: center;
   gap: 4px 12px;
   color: var(--muted);
+  overflow-wrap: anywhere;
   font-size: 12px;
   margin-top: 3px;
 }
@@ -91,19 +105,21 @@
   color: var(--muted);
 }
 .monitor-card > .status-badge {
+  grid-area: status;
   justify-self: end;
 }
-.history-compact {
-  margin-top: 0;
-  min-width: 0;
+.history {
+  container: history / inline-size;
 }
-.history-compact .history-bars {
-  gap: 2px;
+.history-compact {
+  grid-area: history;
+  min-width: 0;
+  --day-gap: 2px;
 }
 .history-compact .history-bar {
   height: 26px;
 }
-@media (min-width: 761px) {
+@media (width > 1000px) {
   .history-compact .history-labels {
     display: none;
   }
@@ -150,7 +166,12 @@
 .history-bars {
   display: grid;
   grid-template-columns: repeat(90, minmax(0, 1fr));
-  gap: 3px;
+  gap: var(--day-gap, 3px);
+}
+@container history (width < 360px) {
+  .history-bars {
+    gap: 1px;
+  }
 }
 .history-bar {
   height: 24px;
@@ -322,7 +343,12 @@
   padding-right: 8px;
   border-right: 1px solid var(--line);
 }
-.admin-actions > .danger {
+.admin-action-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.admin-action-icons > .danger {
   margin-left: 6px;
 }
 .type-picker {
@@ -387,16 +413,13 @@
 }
 .request-header-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 36px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
   gap: 7px;
   margin-bottom: 8px;
 }
 .request-header-row input {
   min-width: 0;
   padding: 9px 8px;
-}
-.host-columns {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 .range-input {
   display: flex;
@@ -418,37 +441,34 @@
 .chart-wrap {
   width: 100%;
 }
-@media (min-width: 761px) and (max-width: 1000px) {
-  .monitor-card,
-  .monitor-columns {
-    grid-template-columns: minmax(100px, 1fr) minmax(150px, 1.4fr) 64px 82px 112px;
-    gap: 12px;
-    padding-inline: 16px;
-  }
-  .monitor-title-group .service-icon {
-    display: none;
-  }
-  .history-compact .history-bars {
-    gap: 1px;
-  }
-}
 @media (max-width: 1000px) {
-  .admin-card {
-    flex-wrap: wrap;
-  }
-}
-@media (max-width: 760px) {
   .monitor-columns {
     display: none;
   }
   .monitor-card {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    grid-template:
+      'service latency uptime status' auto
+      'history history history history' auto / minmax(0, 1fr) 100px 112px 112px;
+    gap: 12px 16px;
+  }
+  .admin-card {
+    container: admin-row / inline-size;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .admin-actions > .sort-controls {
+    margin-right: auto;
+  }
+}
+@media (max-width: 760px) {
+  .monitor-card {
+    grid-template:
+      'service status' auto
+      'latency uptime' auto
+      'history history' auto / minmax(0, 1.1fr) minmax(0, 1fr);
     gap: 10px 12px;
     padding: 14px;
-  }
-  .monitor-title-group {
-    grid-column: 1;
-    grid-row: 1;
   }
   .monitor-name {
     display: inline-flex;
@@ -464,10 +484,6 @@
   .monitor-title-group .monitor-meta {
     margin: 0;
   }
-  .monitor-card > .status-badge {
-    grid-column: 2;
-    grid-row: 1;
-  }
   .monitor-card .inline-metric {
     flex-direction: row-reverse;
     justify-content: flex-end;
@@ -475,21 +491,8 @@
     gap: 6px;
     flex-wrap: wrap;
   }
-  .monitor-latency {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  .monitor-uptime {
-    grid-column: 2;
-    grid-row: 2;
-  }
-  .history-compact {
-    grid-column: 1 / -1;
-    grid-row: 3;
-  }
-  .history-bars,
-  .history-compact .history-bars {
-    gap: 1px;
+  .history {
+    --day-gap: 2px;
   }
   .history-bar,
   .history-compact .history-bar {
@@ -521,20 +524,36 @@
     gap: 16px;
   }
   .admin-card-info {
-    width: 100%;
     align-items: flex-start;
     gap: 10px;
   }
+  .admin-actions .button {
+    margin: 0;
+  }
+}
+@container admin-row (width < 440px) {
   .admin-actions {
-    width: 100%;
-    gap: 4px;
+    justify-content: space-between;
   }
   .admin-actions > .sort-controls {
-    margin-right: auto;
+    flex-basis: 100%;
+    padding: 0;
+    border: 0;
   }
-  .admin-actions .button {
-    margin-right: 0;
+  .admin-actions > .button {
+    margin: 0;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
   }
+  .admin-action-icons {
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+  }
+  .admin-action-icons > .danger {
+    margin-left: 0;
+  }
+}
+@container form-body (width < 480px) {
   .type-picker {
     gap: 8px;
   }
@@ -549,19 +568,26 @@
     width: 14px;
   }
   .request-header-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 42px;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .request-header-row input {
+    grid-column: 1;
+  }
+  .request-header-row button {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
   }
 }
 @media (max-width: 380px) {
-  .history-bars {
-    gap: 1px;
-  }
   .detail-metrics > div {
     padding: 0 10px;
   }
   .detail-metrics strong {
     font-size: 18px;
   }
+}
+@container form-body (width < 300px) {
   .type-picker button > svg:last-child:not(:first-child) {
     display: none;
   }

@@ -1,5 +1,5 @@
 import type { GlobalSettings } from '../../../src/shared/settings/types';
-import { checkPageLayout } from '../support/layout';
+import { bounds, checkPageLayout } from '../support/layout';
 import { test, expect, createMonitor, origin } from '../support/fixtures';
 
 for (const scenario of ['reload', 'browser back', 'reload while loading', 'retry'] as const) {
@@ -111,6 +111,16 @@ test('estimates react to drafts, preserve edits across refresh and tabs, and per
   await expect(panel.getByRole('button', { name: '保存设置', exact: true })).toBeDisabled();
   await panel.getByLabel('检测并发数', { exact: true }).fill('6');
   await checkPageLayout(page, info, 'performance-zh');
+  for (const width of [1000, 1001]) {
+    await page.setViewportSize({ width, height: 900 });
+    const [controls, estimates] = await Promise.all([
+      bounds(panel.locator('.performance-controls')),
+      bounds(panel.locator('.performance-estimates')),
+    ]);
+    if (width === 1000) expect(estimates.top).toBeGreaterThanOrEqual(controls.bottom);
+    else expect(estimates.left).toBeGreaterThanOrEqual(controls.right);
+    await expect(panel.getByLabel('检测并发数', { exact: true })).toHaveValue('6');
+  }
   await page.locator('.language-select').selectOption('en');
   await expect(page.getByLabel('Probe concurrency', { exact: true })).toHaveValue('6');
   await checkPageLayout(page, info, 'performance-en');

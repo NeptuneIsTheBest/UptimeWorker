@@ -1,6 +1,13 @@
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect } from './fixtures';
 
+export function bounds(locator: Locator) {
+  return locator.evaluate((el) => {
+    const { left, right, top, bottom, width } = el.getBoundingClientRect();
+    return { left, right, top, bottom, width };
+  });
+}
+
 export async function checkDialogLayout(page: Page, dialog: Locator, info: TestInfo, name: string) {
   const originalViewport = page.viewportSize();
   for (const width of [320, 390, 768, 1440]) {
@@ -8,6 +15,7 @@ export async function checkDialogLayout(page: Page, dialog: Locator, info: TestI
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const body = dialog.locator('.modal-scroll');
+    expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     for (const end of [false, true]) {
       await body.evaluate((el, bottom) => {
         el.scrollTop = bottom ? el.scrollHeight : 0;

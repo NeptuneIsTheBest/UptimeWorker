@@ -4,6 +4,13 @@ import type { ProbeResult } from '../../../shared/monitors/types';
 import { Empty } from '../../components/feedback';
 import { number, formatTime } from '../../lib/format';
 
+function timeTickHours(width: number) {
+  if (width < 170) return [24];
+  if (width < 300) return [0, 24];
+  if (width < 500) return [0, 12, 24];
+  return [0, 6, 12, 18, 24];
+}
+
 export function ResponseChart({
   checks,
   now,
@@ -19,7 +26,9 @@ export function ResponseChart({
   const hasData = checks.length > 0;
   useEffect(() => {
     if (!container.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(260, entry.contentRect.width)));
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(entry.contentRect.width);
+    });
     observer.observe(container.current);
     return () => observer.disconnect();
   }, [hasData]);
@@ -86,7 +95,7 @@ export function ResponseChart({
               </title>
             </circle>
           ))}
-        {(w < 500 ? [0, 12, 24] : [0, 6, 12, 18, 24]).map((hours) => (
+        {timeTickHours(w).map((hours) => (
           <text
             key={hours}
             x={x(since + hours * 3_600_000)}

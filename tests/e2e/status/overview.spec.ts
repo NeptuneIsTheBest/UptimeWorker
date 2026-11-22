@@ -1,6 +1,7 @@
 import { test, expect } from '../support/fixtures';
 import type { StatusResponse } from '../../../src/shared/status/types';
 import { sampleMonitor } from '../support/status-data';
+import { bounds } from '../support/layout';
 
 test('public overview is responsive, filterable and makes stale results explicit', async ({ page }) => {
   const monitors = Array.from({ length: 4 }, (_, i) => sampleMonitor(i));
@@ -33,6 +34,77 @@ test('public overview is responsive, filterable and makes stale results explicit
   await page.getByLabel('按状态筛选').selectOption('stale');
   await expect(page.locator('.monitor-card')).toHaveCount(2);
 });
+test('long group filters fit while all 90 days stay visible across layout changes', async ({ page }) => {
+  const group = { id: 'regional', name: 'W'.repeat(80), sortOrder: 0 };
+  const monitor = { ...sampleMonitor(0), groupId: group.id, name: 'ApiGateway'.repeat(8) };
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: {
+        siteName: 'UptimeWorker',
+        monitors: [monitor, sampleMonitor(1)],
+        groups: [group],
+        ungrouped: { id: '__ungrouped__', sortOrder: 1 },
+        events: [],
+        generatedAt: Date.now(),
+        pageRefreshSeconds: 0,
+      } satisfies StatusResponse,
+    }),
+  );
+  await page.goto('/');
+  const groupFilter = page.getByLabel('按分组筛选');
+  await groupFilter.selectOption({ label: group.name });
+  const search = page.getByLabel('搜索服务');
+  await search.fill('Gateway');
+  const card = page.locator('.monitor-card');
+  await expect(card).toHaveCount(1);
+  await expect(card.locator('.history-bar')).toHaveCount(90);
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const width of [320, 390, 760, 761, 768, 1000, 1001, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(groupFilter).toHaveValue(group.id);
+    await expect(search).toHaveValue('Gateway');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    const [brand, overview, footer] = await Promise.all(
+      ['.brand', '.status-overview', '.site-footer'].map((selector) => bounds(page.locator(selector))),
+    );
+    const clientWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(brand.left).toBeCloseTo(overview.left, 1);
+    expect(footer.left).toBeCloseTo(overview.left, 1);
+    expect(clientWidth - overview.right).toBeCloseTo(overview.left, 1);
+    if (width === 1440) expect(overview.width).toBe(1240);
+
+    const [service, history, latency, uptime, status] = await Promise.all(
+      ['.monitor-title-group', '.history-bars', '.monitor-latency', '.monitor-uptime', '.status-badge'].map(
+        (selector) => bounds(card.locator(selector)),
+      ),
+    );
+    const row =
+      width <= 760
+        ? [service, status]
+        : width <= 1000
+          ? [service, latency, uptime, status]
+          : [service, history, latency, uptime, status];
+    expect(Math.min(...row.map((box) => box.bottom))).toBeGreaterThan(Math.max(...row.map((box) => box.top)));
+    for (let i = 1; i < row.length; i++) expect(row[i].left).toBeGreaterThanOrEqual(row[i - 1].right);
+    if (width <= 760) expect(Math.min(latency.top, uptime.top)).toBeGreaterThanOrEqual(service.bottom);
+    if (width <= 1000) {
+      expect(history.top).toBeGreaterThanOrEqual(
+        Math.max(service.bottom, latency.bottom, uptime.bottom, status.bottom),
+      );
+      expect(history.left).toBeCloseTo(service.left, 1);
+      expect(history.right).toBeCloseTo(status.right, 1);
+      await expect(card.locator('.history-labels')).toBeVisible();
+    } else {
+      const heading = await bounds(page.locator('.monitor-columns span').nth(1));
+      expect(history.left).toBeCloseTo(heading.left, 1);
+      expect(history.width).toBeCloseTo(heading.width, 1);
+      expect(history.width).toBeGreaterThanOrEqual(270);
+      expect((await bounds(card.locator('.history-bar').first())).width).toBeGreaterThanOrEqual(2);
+    }
+  }
+});
+
 test('public API errors offer recovery', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/status', (route) =>

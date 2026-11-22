@@ -1,4 +1,5 @@
-import { test, expect } from '../support/fixtures';
+import { createMonitor, expect, test } from '../support/fixtures';
+import { bounds } from '../support/layout';
 
 test('admin can create HTTP and TCP monitors, edit, pause, test, and delete', async ({ page }) => {
   await page.goto('/admin');
@@ -71,4 +72,70 @@ test('admin can create HTTP and TCP monitors, edit, pause, test, and delete', as
     await page.getByRole('dialog', { name: '删除监控' }).getByRole('button', { name: '确认删除' }).click();
     await expect(page.getByRole('heading', { name, exact: true })).toHaveCount(0);
   }
+});
+
+test.describe('English monitor management', () => {
+  test.use({ locale: 'en-US' });
+
+  test('keeps monitor action buttons separate on narrow cards', async ({ page, request }) => {
+    await createMonitor(request, { name: 'Gateway' });
+    await page.goto('/admin');
+    const card = page.locator('.admin-card');
+    const actions = card.locator('.admin-actions');
+    const sortControls = actions.locator('.sort-controls');
+    const connectionButton = actions.getByRole('button', { name: 'Test connection', exact: true });
+    const iconButtons = ['Pause Gateway', 'Edit Gateway', 'Delete Gateway'].map((name) =>
+      actions.getByRole('button', { name, exact: true }),
+    );
+    await expect(connectionButton).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+
+    const layouts = [
+      // Match the space left by a classic scrollbar even on systems with overlay scrollbars.
+      { viewportWidth: 320, cardWidth: 239, wraps: true },
+      { viewportWidth: 390, wraps: false },
+      { viewportWidth: 390, cardWidth: 256, largeText: true, wraps: true },
+      { viewportWidth: 390, cardWidth: 300, wraps: false },
+      { viewportWidth: 390, cardWidth: 300, largeText: true, wraps: true },
+      { viewportWidth: 440, cardWidth: 360, largeText: true, wraps: false },
+    ];
+    for (const { viewportWidth, cardWidth, largeText, wraps } of layouts) {
+      const size = cardWidth ? `${cardWidth}px card` : `${viewportWidth}px viewport`;
+      await test.step(`${size} with ${largeText ? '20px' : 'default'} button text`, async () => {
+        await page.setViewportSize({ width: viewportWidth, height: 844 });
+        await card.evaluate((el, width) => {
+          el.style.boxSizing = width ? 'content-box' : '';
+          el.style.inlineSize = width ? `${width}px` : '';
+        }, cardWidth);
+        // Reproduce the wider label that Chromium's minimum font size produces.
+        await connectionButton.evaluate((el, enlarged) => {
+          el.style.fontSize = enlarged ? '20px' : '';
+        }, largeText);
+
+        const [area, sort, connection, ...icons] = await Promise.all(
+          [actions, sortControls, connectionButton, ...iconButtons].map(bounds),
+        );
+        if (cardWidth) expect(area.width).toBe(cardWidth);
+        expect(sort.bottom).toBeLessThanOrEqual(connection.top);
+        for (const box of [connection, ...icons]) {
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.bottom - box.top).toBeGreaterThanOrEqual(44);
+          expect(box.left).toBeGreaterThanOrEqual(area.left);
+          expect(box.right).toBeLessThanOrEqual(area.right);
+          expect(box.top).toBeGreaterThanOrEqual(area.top);
+          expect(box.bottom).toBeLessThanOrEqual(area.bottom);
+        }
+        if (wraps) {
+          expect(connection.bottom).toBeLessThanOrEqual(Math.min(...icons.map((box) => box.top)));
+        }
+        const row = wraps ? icons : [connection, ...icons];
+        expect(Math.max(...row.map((box) => box.top))).toBeLessThan(
+          Math.min(...row.map((box) => box.bottom)),
+        );
+        for (let i = 1; i < row.length; i++) {
+          expect(row[i].left).toBeGreaterThanOrEqual(row[i - 1].right);
+        }
+      });
+    }
+  });
 });

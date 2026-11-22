@@ -274,54 +274,56 @@ export function MonitorManager({
                                   <Icon name="pulse" size={16} />
                                   {busy === monitor.id ? t('event.status.open') : t('monitor.test')}
                                 </button>
-                                <button
-                                  className="icon-button"
-                                  title={monitor.enabled ? t('monitor.pause') : t('monitor.resume')}
-                                  aria-label={t(
-                                    monitor.enabled ? 'monitor.pauseNamed' : 'monitor.resumeNamed',
-                                    {
-                                      name: monitor.name,
-                                    },
-                                  )}
-                                  disabled={busy === monitor.id || remote.locked}
-                                  onClick={() =>
-                                    void action(monitor.id, async () => {
-                                      await api(`/api/admin/monitors/${monitor.id}`, {
-                                        method: 'PATCH',
-                                        body: JSON.stringify({
-                                          enabled: !monitor.enabled,
-                                          version: monitor.version,
-                                        }),
-                                      });
-                                      return monitor.enabled
-                                        ? message('monitor.paused')
-                                        : message('monitor.resumed');
-                                    })
-                                  }
-                                >
-                                  <Icon name={monitor.enabled ? 'pause' : 'play'} size={17} />
-                                </button>
-                                <button
-                                  className="icon-button"
-                                  title={t('monitors.edit')}
-                                  aria-label={t('common.editNamed', { name: monitor.name })}
-                                  disabled={busy === monitor.id || remote.locked}
-                                  onClick={() => setEditor(monitor)}
-                                >
-                                  <Icon name="edit" size={17} />
-                                </button>
-                                <button
-                                  className="icon-button danger"
-                                  title={t('monitor.delete')}
-                                  aria-label={t('common.deleteNamed', { name: monitor.name })}
-                                  disabled={busy === monitor.id || remote.locked}
-                                  onClick={() => {
-                                    setDeleting(monitor);
-                                    setDeleteError(null);
-                                  }}
-                                >
-                                  <Icon name="trash" size={17} />
-                                </button>
+                                <div className="admin-action-icons">
+                                  <button
+                                    className="icon-button"
+                                    title={monitor.enabled ? t('monitor.pause') : t('monitor.resume')}
+                                    aria-label={t(
+                                      monitor.enabled ? 'monitor.pauseNamed' : 'monitor.resumeNamed',
+                                      {
+                                        name: monitor.name,
+                                      },
+                                    )}
+                                    disabled={busy === monitor.id || remote.locked}
+                                    onClick={() =>
+                                      void action(monitor.id, async () => {
+                                        await api(`/api/admin/monitors/${monitor.id}`, {
+                                          method: 'PATCH',
+                                          body: JSON.stringify({
+                                            enabled: !monitor.enabled,
+                                            version: monitor.version,
+                                          }),
+                                        });
+                                        return monitor.enabled
+                                          ? message('monitor.paused')
+                                          : message('monitor.resumed');
+                                      })
+                                    }
+                                  >
+                                    <Icon name={monitor.enabled ? 'pause' : 'play'} size={17} />
+                                  </button>
+                                  <button
+                                    className="icon-button"
+                                    title={t('monitors.edit')}
+                                    aria-label={t('common.editNamed', { name: monitor.name })}
+                                    disabled={busy === monitor.id || remote.locked}
+                                    onClick={() => setEditor(monitor)}
+                                  >
+                                    <Icon name="edit" size={17} />
+                                  </button>
+                                  <button
+                                    className="icon-button danger"
+                                    title={t('monitor.delete')}
+                                    aria-label={t('common.deleteNamed', { name: monitor.name })}
+                                    disabled={busy === monitor.id || remote.locked}
+                                    onClick={() => {
+                                      setDeleting(monitor);
+                                      setDeleteError(null);
+                                    }}
+                                  >
+                                    <Icon name="trash" size={17} />
+                                  </button>
+                                </div>
                               </div>
                             </article>
                           ))}

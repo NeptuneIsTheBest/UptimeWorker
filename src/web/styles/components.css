@@ -316,6 +316,7 @@
   overflow: hidden;
 }
 .modal-scroll {
+  container: form-body / inline-size;
   overflow-y: auto;
   min-height: 0;
   padding: 20px 24px;
@@ -358,8 +359,16 @@
 }
 .form-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+@container form-body (min-width: 480px) {
+  .form-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .host-columns {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 }
 .checkbox-field {
   font-size: 13px;
@@ -484,14 +493,6 @@
   }
   .checkbox-field {
     min-height: 44px;
-  }
-  .form-columns {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-  .host-columns {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-    gap: 12px;
   }
   .back-link,
   .inline-help summary,

@@ -1,5 +1,6 @@
 import type { StatusEvent } from '../../../src/shared/events/types';
 import { test, expect } from '../support/fixtures';
+import { bounds } from '../support/layout';
 
 test.use({ timezoneId: 'Asia/Shanghai' });
 const now = Date.UTC(2026, 9, 29, 2, 44);
@@ -104,12 +105,23 @@ test('opens a shareable timeline with latest-only cards, escaped bodies and full
   await expect(page.locator('.event-timeline h3')).toHaveText(['维护进行中', '进展更新', '计划维护']);
   for (const [width, height] of [
     [1440, 1000],
+    [1001, 900],
+    [1000, 900],
     [768, 1000],
     [390, 844],
     [320, 844],
   ]) {
     await page.setViewportSize({ width, height });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const [article, summary, timeline, refresh] = await Promise.all(
+      ['.event-detail', '.event-detail-header', '.event-timeline', '.refresh-status'].map((selector) =>
+        bounds(page.locator(selector)),
+      ),
+    );
+    expect(article.left).toBeCloseTo(refresh.left, 1);
+    expect(article.right).toBeCloseTo(refresh.right, 1);
+    if (width > 1000) expect(timeline.left).toBeGreaterThanOrEqual(summary.right);
+    else expect(timeline.top).toBeGreaterThanOrEqual(summary.bottom);
     await page.screenshot({ path: testInfo.outputPath(`event-timeline-${width}.png`), fullPage: true });
   }
   await page.getByRole('link', { name: '返回状态概览', exact: true }).click();
