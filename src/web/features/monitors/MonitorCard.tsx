@@ -3,8 +3,8 @@ import type { MonitorStatus, PublicMonitor } from '../../../shared/monitors/type
 import { memo } from 'react';
 import { HistoryBars } from './HistoryBars';
 import { Icon } from '../../components/Icon';
-import { StatusBadge } from './status';
-import { latency, percent } from '../../lib/format';
+import { CurrentLatency, StatusBadge } from './status';
+import { percent } from '../../lib/format';
 
 export const MonitorCard = memo(function MonitorCard({
   monitor,
@@ -31,7 +31,7 @@ export const MonitorCard = memo(function MonitorCard({
       </div>
       <HistoryBars days={monitor.days} compact />
       <div className="inline-metric monitor-latency">
-        <strong>{latency(monitor.latencyMs, locale)}</strong>
+        <CurrentLatency status={status} latencyMs={monitor.latencyMs} />
         <span>{t('monitor.latency')}</span>
       </div>
       <div className="inline-metric monitor-uptime">

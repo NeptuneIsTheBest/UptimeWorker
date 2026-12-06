@@ -254,15 +254,12 @@ export function MonitorManager({
                                       );
                                       if (!result.ok)
                                         throw new NoticeError(
-                                          message('monitor.testFailed', {
-                                            name: monitor.name,
-                                            reason: message(
-                                              result.errorCode
-                                                ? ERROR_LABELS[result.errorCode]
-                                                : 'monitor.checkFailed',
-                                            ),
-                                            latency: latency(result.latencyMs, locale),
-                                          }),
+                                          result.errorCode
+                                            ? message('monitor.testFailedWithReason', {
+                                                name: monitor.name,
+                                                reason: message(ERROR_LABELS[result.errorCode]),
+                                              })
+                                            : message('monitor.testFailed', { name: monitor.name }),
                                         );
                                       return message('monitor.testSucceeded', {
                                         name: monitor.name,

@@ -2,6 +2,45 @@ import { test, expect } from '../support/fixtures';
 import type { StatusResponse } from '../../../src/shared/status/types';
 import { sampleMonitor } from '../support/status-data';
 import { bounds } from '../support/layout';
+import { selectLanguage } from '../support/preferences';
+
+test('current latency follows the effective check status on refresh', async ({ page }) => {
+  const current = { ...sampleMonitor(0), latencyMs: 42 };
+  const monitors = [
+    current,
+    sampleMonitor(1, 'unknown'),
+    sampleMonitor(2, 'paused'),
+    { ...sampleMonitor(3, 'down'), lastCheckedAt: Date.now() - 1_200_000 },
+  ];
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: {
+        siteName: 'UptimeWorker',
+        groups: [],
+        ungrouped: { id: '__ungrouped__', sortOrder: 0 },
+        events: [],
+        pageRefreshSeconds: 0,
+        generatedAt: Date.now(),
+        monitors,
+      } satisfies StatusResponse,
+    }),
+  );
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto('/');
+  const values = page.locator('.monitor-latency strong');
+  await expect(values).toHaveText(['42 ms', '—', '—', '—']);
+  current.status = 'down';
+  current.latencyMs = 10_000;
+  await page.getByRole('button', { name: '立即刷新' }).click();
+  await expect(values.first()).toHaveText('失败');
+  await expect(page.locator('.stat-card').last().locator('.stat-value')).toHaveText('—');
+  await selectLanguage(page, 'en');
+  await expect(values.first()).toHaveText('Failed');
+  current.status = 'up';
+  current.latencyMs = 55;
+  await page.getByRole('button', { name: 'Refresh now' }).click();
+  await expect(values.first()).toHaveText('55 ms');
+});
 
 test('public overview is responsive, filterable and makes stale results explicit', async ({ page }) => {
   const monitors = Array.from({ length: 4 }, (_, i) => sampleMonitor(i));

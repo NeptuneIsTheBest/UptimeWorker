@@ -9,8 +9,8 @@ import { HistoryBars, Legend } from './HistoryBars';
 import { Icon } from '../../components/Icon';
 import { Layout } from '../../app/Layout';
 import { ResponseChart } from './ResponseChart';
-import { StatusBadge, effectiveStatus } from './status';
-import { number, formatTime, latency, percent } from '../../lib/format';
+import { CurrentLatency, StatusBadge, effectiveStatus } from './status';
+import { number, formatTime, percent } from '../../lib/format';
 import { useNow } from '../../hooks/useNow';
 
 export function DetailPage({ id }: { id: string }) {
@@ -19,6 +19,12 @@ export function DetailPage({ id }: { id: string }) {
   const { data, error, loading, refresh } = remote;
   usePageScroll(Boolean(data) && !loading);
   const now = useNow();
+  // A refresh can deliver new checks between ticks of the page clock.
+  const windowEnd = Math.max(now, remote.lastRefreshedAt ?? now);
+  const windowStart = windowEnd - 86_400_000;
+  const windowChecks =
+    data?.checks.filter(({ checkedAt }) => checkedAt >= windowStart && checkedAt <= windowEnd) ?? [];
+  const status = data ? effectiveStatus(data.monitor, now) : 'unknown';
   return (
     <Layout siteName={data?.siteName}>
       <a className="back-link" href="/">
@@ -42,14 +48,14 @@ export function DetailPage({ id }: { id: string }) {
                   })}
                 </p>
               </div>
-              <StatusBadge status={effectiveStatus(data.monitor, now)} />
+              <StatusBadge status={status} />
             </div>
             <RefreshStatus {...remote} />
             <EventList events={data.events} variant="open" compact />
             <div className="detail-metrics">
               <div>
                 <span>{t('monitor.currentLatency')}</span>
-                <strong>{latency(data.monitor.latencyMs, locale)}</strong>
+                <CurrentLatency status={status} latencyMs={data.monitor.latencyMs} />
               </div>
               <div>
                 <span>{t('monitor.uptime')}</span>
@@ -57,15 +63,22 @@ export function DetailPage({ id }: { id: string }) {
               </div>
               <div>
                 <span>{t('monitor.checkCount')}</span>
-                <strong>{number(data.checks.length, locale)}</strong>
+                <strong>{number(windowChecks.length, locale)}</strong>
               </div>
             </div>
             <section className="panel">
               <div className="panel-heading">
                 <h2>{t('monitor.latency')}</h2>
-                <span className="muted">{t('monitor.chartPeriod')}</span>
+                <span className="muted">
+                  {t(windowChecks.some((check) => check.ok) ? 'monitor.chartPeriod' : 'time.last24Hours')}
+                </span>
               </div>
-              <ResponseChart checks={data.checks} now={now} intervalMinutes={data.monitor.intervalMinutes} />
+              <ResponseChart
+                checks={windowChecks}
+                windowStart={windowStart}
+                windowEnd={windowEnd}
+                intervalMinutes={data.monitor.intervalMinutes}
+              />
             </section>
             <section className="panel">
               <div className="panel-heading">

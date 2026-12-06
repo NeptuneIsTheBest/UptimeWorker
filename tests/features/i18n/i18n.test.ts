@@ -76,13 +76,12 @@ describe('language selection and presentation', () => {
     expect(readLocale('zh-CN')).toBe('zh-CN');
   });
   it('re-renders stored messages and nested probe reasons, including singular and plural counts', () => {
-    const notice = message('monitor.testFailed', {
+    const notice = message('monitor.testFailedWithReason', {
       name: 'API 节点',
       reason: message('probe.timeout'),
-      latency: '123 ms',
     });
-    expect(displayMessage(notice, 'zh-CN')).toBe('API 节点：检测超时（123 ms）');
-    expect(displayMessage(notice, 'en')).toBe('API 节点: Check timed out (123 ms)');
+    expect(displayMessage(notice, 'zh-CN')).toBe('API 节点检测失败（检测超时）');
+    expect(displayMessage(notice, 'en')).toBe('Connection test failed for API 节点. Check timed out.');
     expect(translate('en', 'monitor.interval', { count: 1 })).toBe('Every 1 minute');
     expect(translate('en', 'monitor.interval', { count: 2 })).toBe('Every 2 minutes');
     expect(translate('en', 'status.pausedCount', { count: 0 })).toBe('0 paused monitors');

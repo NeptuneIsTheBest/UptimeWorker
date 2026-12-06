@@ -32,6 +32,9 @@
 .monitor-latency {
   grid-area: latency;
 }
+.latency-failed {
+  color: var(--red);
+}
 .monitor-uptime {
   grid-area: uptime;
 }
@@ -253,16 +256,24 @@
   font-size: 28px;
   font-weight: 500;
 }
+.chart-wrap {
+  width: 100%;
+  margin-top: 20px;
+}
 .response-chart {
   width: 100%;
-  height: auto;
   display: block;
-  min-height: 150px;
-  margin-top: 20px;
 }
 .response-chart text {
   fill: var(--muted);
   font-size: 12px;
+}
+.chart-failures text {
+  fill: var(--red);
+}
+.chart-failures .chart-failure-mark {
+  font-size: 16px;
+  font-weight: 600;
 }
 .access-strip {
   display: flex;
@@ -437,9 +448,6 @@
 }
 .delete-body .muted {
   margin-top: 12px;
-}
-.chart-wrap {
-  width: 100%;
 }
 @media (max-width: 1000px) {
   .monitor-columns {

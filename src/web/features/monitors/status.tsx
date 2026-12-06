@@ -1,4 +1,5 @@
 import { useI18n } from '../../i18n/I18nProvider';
+import { latency } from '../../lib/format';
 import { STATUS_LABELS } from './labels';
 import type { MonitorStatus, PublicMonitor } from '../../../shared/monitors/types';
 
@@ -20,4 +21,10 @@ export function StatusBadge({ status }: { status: MonitorStatus }) {
       {t(STATUS_LABELS[status])}
     </span>
   );
+}
+
+export function CurrentLatency({ status, latencyMs }: Pick<PublicMonitor, 'status' | 'latencyMs'>) {
+  const { t, locale } = useI18n();
+  if (status === 'down') return <strong className="latency-failed">{t('monitor.failed')}</strong>;
+  return <strong>{latency(status === 'up' ? latencyMs : null, locale)}</strong>;
 }

@@ -1,5 +1,6 @@
 import { createMonitor, expect, test } from '../support/fixtures';
 import { bounds } from '../support/layout';
+import type { ProbeResult } from '../../../src/shared/monitors/types';
 
 test('admin can create HTTP and TCP monitors, edit, pause, test, and delete', async ({ page }) => {
   await page.goto('/admin');
@@ -49,17 +50,30 @@ test('admin can create HTTP and TCP monitors, edit, pause, test, and delete', as
   await expect(page.getByRole('button', { name: '恢复 E2E API', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '恢复 E2E API', exact: true }).click();
   await expect(page.getByRole('button', { name: '暂停 E2E API', exact: true })).toBeVisible();
-  await page.route('**/api/admin/monitors/*/test', (route) =>
-    route.fulfill({
-      json: { checkedAt: Date.now(), ok: true, latencyMs: 35, httpStatus: 200, errorCode: null },
-    }),
-  );
-  await page
+  const result: ProbeResult = {
+    checkedAt: Date.now(),
+    ok: true,
+    latencyMs: 42,
+    httpStatus: 200,
+    errorCode: null,
+  };
+  await page.route('**/api/admin/monitors/*/test', (route) => route.fulfill({ json: result }));
+  const testConnection = page
     .locator('.admin-card')
     .filter({ hasText: 'E2E API' })
-    .getByRole('button', { name: '测试连接' })
-    .click();
-  await expect(page.getByRole('status')).toContainText('本次测试不计入历史统计');
+    .getByRole('button', { name: '测试连接' });
+  const notice = page.getByRole('status');
+  await testConnection.click();
+  await expect(notice).toHaveText('E2E API：连接成功，42 ms。本次测试不计入历史统计。');
+  Object.assign(result, { ok: false, latencyMs: 10_000, httpStatus: null, errorCode: 'timeout' });
+  await testConnection.click();
+  await expect(notice).toHaveText('E2E API检测失败（检测超时）');
+  result.errorCode = null;
+  await testConnection.click();
+  await expect(notice).toHaveText('E2E API检测失败');
+  Object.assign(result, { ok: true, latencyMs: 55, httpStatus: 200 });
+  await testConnection.click();
+  await expect(notice).toHaveText('E2E API：连接成功，55 ms。本次测试不计入历史统计。');
   await page.getByRole('link', { name: '状态概览', exact: true }).click();
   await expect(page.getByRole('link', { name: 'E2E API' })).toBeVisible();
   await expect(page.locator('.monitor-card').filter({ hasText: 'E2E API' })).toContainText('等待检测');
