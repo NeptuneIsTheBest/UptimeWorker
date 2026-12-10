@@ -77,7 +77,7 @@ describe('performance configuration and estimates', () => {
       dailyHttpMin: 720,
       dailyHttpMax: 2880,
       retainedSamples: 15120,
-      dailyWriteFloor: 6480,
+      dailyWriteFloor: 4320,
       httpRequests: 4,
       started: 2,
     });

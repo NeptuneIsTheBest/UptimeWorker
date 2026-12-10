@@ -84,6 +84,7 @@ test('estimates react to drafts, preserve edits across refresh and tabs, and per
       .locator('dd');
   await expect(panel.getByLabel('检测并发数', { exact: true })).toHaveValue('4');
   await expect(metric('启用服务')).toHaveText('14');
+  await expect(metric('基础写入下限')).toHaveText('≥ 40,320');
   await expect(metric('本轮可启动')).toHaveText('10');
   await expect(metric('留待后续轮次')).toHaveText('4');
   await panel.getByLabel('每轮最大检测数', { exact: true }).fill('20');

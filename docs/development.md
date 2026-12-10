@@ -49,9 +49,26 @@ To use a locally installed Chromium, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its
 
 ### Performance benchmarks
 
-`npm run test:performance` uses disposable local D1 data: 10, 100, and 500 monitors with 90 daily rows each, plus 10,000 events with five still open. It compares aggregation output with a reference implementation and reports median local execution times. `snapshotRowsRead` covers the monitor/statistics batch; event metrics distinguish parent selection from the full event batch. Timings are informational, while correctness and D1 row budgets are asserted. The benchmarks are also part of `npm test`.
+Run `npm run test:performance -- --reporter=verbose --silent=false` to print the D1 counters. With 90 days of history for 10, 100 and 500 monitors, the homepage monitor/statistics query reads 30, 300 and 1,500 rows. The previous layout read 930, 9,300 and 46,500. The suite compares response fields with a reference implementation and checks event selection against 10,000 events.
 
-An ordinary same-day successful check writes 6 rows in the local D1 fixture; replay writes none. The first sample of a day and incident transitions have additional writes. Public event parent selection must read fewer than 100 rows in the event fixture. These fixture measurements isolate database work. Measure production load with Worker CPU metrics and `scheduled_run` row counters, as described under [operational monitoring](#operational-monitoring).
+| Operation in the local D1 fixture    | Rows read | Rows written |
+| ------------------------------------ | --------: | -----------: |
+| First check for a new monitor        |        10 |            6 |
+| Normal success in the same hour      |         5 |            3 |
+| Replay of the most recent slot       |         1 |            0 |
+| First success in a subsequent hour   |         5 |            4 |
+| First failure in a streak            |        10 |            5 |
+| Failure that publishes an incident   |        17 |           14 |
+| Recovery that resolves the incident  |        12 |           10 |
+| Detail cleanup for two expired hours |         8 |            2 |
+
+The fixture submits results directly to `check_results` and measures detail cleanup separately. The scheduler also checks the active lease before saving results and writes the lease row on acquisition and completion. The complete run totals appear in `scheduled_run`. [Operational monitoring](#operational-monitoring)
+
+The seven-day fixture fills an empty database with 10,080 minute samples from one monitor. The full database measured 2,116 KiB with the original schema and 932 KiB with hourly storage. Both returned the same 1,441 detail samples. D1 counted 1,442 detail rows read and 25 respectively.
+
+For both layouts, timing starts immediately before the first D1 `prepare()` call and stops when the `batch()` containing the detail rows returns. This includes statement preparation, parameter binding and local D1 round trips to read the monitor, counters and detail. Across seven local runs per layout, the median was 10.21 ms for the original schema and 4.61 ms for hourly storage. Timings vary by host.
+
+To repeat the comparison, set `UPTIME_BENCHMARK_BASELINE_DIR` to a separate directory containing the original `0001_initial.sql` from commit `f4ab336` and run the performance command above. Each layout gets its own empty Miniflare database.
 
 ## Test responsibilities and isolation
 
@@ -95,7 +112,7 @@ Access settings in GitHub Variables take precedence over Secrets. Worker and D1 
 
 `0001_initial.sql` is the initial-release baseline for new databases. It creates the complete monitoring, grouping, event, settings, and scheduler schema, including indexes and triggers. It seeds global settings, the scheduler lease row, and the internal `__ungrouped__` ordering record at position `0`; ungrouped monitors retain `group_id = NULL`.
 
-The baseline stores check results in a `WITHOUT ROWID` table keyed by `(monitor_id, scheduled_at)`, with indexes for time-based history and retention. Open and closed event partial indexes bound public event selection; the group-order index also serves monitor group lookups.
+The physical detail table is `check_hours`, a `WITHOUT ROWID` table keyed by `(monitor_id, hour_start)`. Its hour index supports bounded expiry. The `check_results` view accepts new samples and exposes full detail for SQL inspection. The `daily_stats` view expands the counters stored in each monitor. Public API reads use the packed data directly.
 
 Before the first release, schema changes update this baseline directly. Initialize a fresh local database with `npm run db:migrate`; use a separate persistence directory when checking initialization. The deployment workflow applies the same SQL through the production D1 binding.
 

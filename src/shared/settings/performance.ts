@@ -106,8 +106,8 @@ export function estimatePerformance(
     dailyHttpMin: dailyHttp,
     dailyHttpMax: dailyHttp * HTTP_REQUESTS_PER_CHECK,
     retainedSamples: dailyChecks * 7,
-    // Check insertion, daily aggregation, and monitor state update; excludes indexes and other writes.
-    dailyWriteFloor: dailyChecks * 3,
+    // Hourly detail and the monitor row (including daily counters). Indexes add further writes.
+    dailyWriteFloor: dailyChecks * 2,
     started: budget.started,
     deferred,
     deferredCount: enabled.length - budget.started,

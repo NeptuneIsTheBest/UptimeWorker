@@ -1,8 +1,8 @@
 import type { ProbeResult } from '../../../shared/monitors/types';
 import { monitorConfig } from './repository';
-import { utcDay, dayStart, DAY } from '../../lib/time';
+import { DAY, hourStart } from '../../lib/time';
 import type { Env } from '../../types';
-import type { MonitorRow, Probe } from './types';
+import type { ProbeMonitorRow, Probe } from './types';
 import { getProbeSnapshot } from './snapshot';
 import { createProbeBudget } from '../../../shared/settings/performance';
 
@@ -71,11 +71,11 @@ export async function runScheduled(
     const { monitors, options, performance, reads } = await getProbeSnapshot(env.DB, { slot });
     count(reads);
     const budget = createProbeBudget(performance, started);
-    const failed: MonitorRow[] = [];
+    const failed: ProbeMonitorRow[] = [];
     const results = await mapConcurrent(
       monitors,
       performance.concurrency,
-      async (row): Promise<{ row: MonitorRow; result: ProbeResult } | null> => {
+      async (row): Promise<{ row: ProbeMonitorRow; result: ProbeResult } | null> => {
         if (budget.reserve({ type: row.type, timeoutSeconds: row.timeout_seconds }, now())) return null;
         try {
           return { row, result: await probe(monitorConfig(row), options) };
@@ -93,18 +93,18 @@ export async function runScheduled(
         ...completed.map(({ row, result }) =>
           env.DB.prepare(
             `
-        INSERT OR IGNORE INTO check_results (monitor_id, monitor_version, scheduled_at, checked_at, ok, latency_ms, http_status, error_code)
-        SELECT id, version, ?, ?, ?, ?, ?, ? FROM monitors WHERE id = ? AND version = ? AND enabled = 1
-          AND EXISTS (SELECT 1 FROM scheduler_state WHERE id = 1 AND lease_owner = ? AND lease_until > ?)`,
+        INSERT INTO check_results (monitor_id, monitor_version, scheduled_at, checked_at, ok, latency_ms, http_status, error_code)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM scheduler_state WHERE id = 1 AND lease_owner = ? AND lease_until > ?)`,
           ).bind(
+            row.id,
+            row.version,
             slot,
             result.checkedAt,
             Number(result.ok),
             result.latencyMs,
             result.httpStatus,
             result.errorCode,
-            row.id,
-            row.version,
             owner,
             now(),
           ),
@@ -121,19 +121,22 @@ export async function runScheduled(
       metrics.stored = writes.slice(0, completed.length).filter((write) => write.meta.changes > 0).length;
     }
     // A bounded cleanup each tick catches up after long downtimes without a large transaction.
+    const cleanupTime = now();
     const housekeeping = await env.DB.batch([
       env.DB.prepare(
         `DELETE FROM event_suppressions WHERE id IN
         (SELECT id FROM event_suppressions WHERE ends_at < ? ORDER BY ends_at LIMIT 100)`,
-      ).bind(now() - 7 * DAY),
+      ).bind(cleanupTime - 7 * DAY),
       env.DB.prepare(
-        `DELETE FROM check_results WHERE (monitor_id, scheduled_at) IN
-        (SELECT monitor_id, scheduled_at FROM check_results WHERE checked_at < ? ORDER BY checked_at LIMIT 500)`,
-      ).bind(now() - 7 * DAY),
+        `DELETE FROM check_hours WHERE (monitor_id, hour_start) IN
+        (SELECT monitor_id, hour_start FROM check_hours WHERE hour_start < ? ORDER BY hour_start LIMIT 500)`,
+      ).bind(hourStart(cleanupTime - 7 * DAY)),
       env.DB.prepare(
-        `DELETE FROM daily_stats WHERE (monitor_id, day) IN
-        (SELECT monitor_id, day FROM daily_stats WHERE day < ? ORDER BY day LIMIT 100)`,
-      ).bind(utcDay(dayStart(now()) - 89 * DAY)),
+        `UPDATE monitors SET (daily_counts, oldest_stats_day) = (
+          SELECT json_group_object(key, json(value)), MIN(value ->> 0)
+          FROM json_each(monitors.daily_counts) WHERE (value ->> 0) >= ?1
+        ) WHERE id IN (SELECT id FROM monitors WHERE oldest_stats_day < ?1 ORDER BY oldest_stats_day LIMIT 100)`,
+      ).bind(Math.floor(cleanupTime / DAY) - 89),
       env.DB.prepare(
         `UPDATE scheduler_state SET last_completed_slot = ?, lease_until = 0, lease_owner = NULL
         WHERE id = 1 AND lease_owner = ? AND lease_until > ?`,

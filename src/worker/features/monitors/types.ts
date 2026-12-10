@@ -23,4 +23,18 @@ export interface MonitorRow {
 export interface ProbeOptions {
   wafBypass: WafBypassSettings;
 }
+export type ProbeMonitorRow = Pick<
+  MonitorRow,
+  | 'id'
+  | 'name'
+  | 'group_id'
+  | 'type'
+  | 'config_json'
+  | 'interval_minutes'
+  | 'timeout_seconds'
+  | 'enabled'
+  | 'version'
+>;
+export type AdminMonitorRow = ProbeMonitorRow &
+  Pick<MonitorRow, 'sort_order' | 'last_checked_at' | 'last_ok' | 'last_latency_ms' | 'last_error_code'>;
 export type Probe = (config: MonitorConfig, options?: ProbeOptions) => Promise<ProbeResult>;

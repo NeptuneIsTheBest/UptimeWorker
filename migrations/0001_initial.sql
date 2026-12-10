@@ -26,6 +26,12 @@ CREATE TABLE monitors (
   last_ok INTEGER,
   last_latency_ms INTEGER,
   last_error_code TEXT,
+  -- The newest displayed check can differ from the greatest accepted scheduling slot.
+  last_sample_slot INTEGER,
+  last_accepted_slot INTEGER,
+  -- Position = UTC day number modulo 90. Each value is [day number, total, successful].
+  daily_counts TEXT NOT NULL DEFAULT '{}',
+  oldest_stats_day INTEGER,
   interval_minutes INTEGER NOT NULL DEFAULT 1
     CHECK (typeof(interval_minutes) = 'integer' AND interval_minutes BETWEEN 1 AND 60),
   group_id TEXT REFERENCES monitor_groups(id) ON DELETE SET NULL,
@@ -34,29 +40,28 @@ CREATE TABLE monitors (
 );
 CREATE INDEX monitors_due ON monitors(enabled, next_check_at, id);
 CREATE INDEX monitors_display_order ON monitors(group_id, sort_order, created_at, id);
+CREATE INDEX monitors_stats_expiry ON monitors(oldest_stats_day) WHERE oldest_stats_day IS NOT NULL;
 
-CREATE TABLE check_results (
+CREATE TABLE check_hours (
   monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
-  monitor_version INTEGER NOT NULL,
-  scheduled_at INTEGER NOT NULL,
-  checked_at INTEGER NOT NULL,
-  ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
-  latency_ms INTEGER NOT NULL CHECK (latency_ms >= 0),
-  http_status INTEGER,
-  error_code TEXT,
-  PRIMARY KEY (monitor_id, scheduled_at)
+  hour_start INTEGER NOT NULL,
+  -- Scheduled timestamp -> [version, milliseconds into the hour, ok, latency, HTTP status, error].
+  samples TEXT NOT NULL,
+  PRIMARY KEY (monitor_id, hour_start)
 ) WITHOUT ROWID;
-CREATE INDEX checks_monitor_time ON check_results(monitor_id, checked_at);
-CREATE INDEX checks_retention ON check_results(checked_at);
+CREATE INDEX checks_retention ON check_hours(hour_start);
 
-CREATE TABLE daily_stats (
-  monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
-  day TEXT NOT NULL,
-  total INTEGER NOT NULL,
-  successful INTEGER NOT NULL,
-  PRIMARY KEY (monitor_id, day)
-) WITHOUT ROWID;
-CREATE INDEX daily_retention ON daily_stats(day);
+-- The write interface also exposes individual samples for ad hoc SQL inspection.
+CREATE VIEW check_results AS
+  SELECT h.monitor_id, s.value ->> 0 AS monitor_version, CAST(s.key AS INTEGER) AS scheduled_at,
+    h.hour_start + (s.value ->> 1) AS checked_at, s.value ->> 2 AS ok,
+    s.value ->> 3 AS latency_ms, s.value ->> 4 AS http_status, s.value ->> 5 AS error_code
+  FROM check_hours h, json_each(h.samples) s;
+
+CREATE VIEW daily_stats AS
+  SELECT m.id AS monitor_id, date((s.value ->> 0) * 86400, 'unixepoch') AS day,
+    s.value ->> 1 AS total, s.value ->> 2 AS successful
+  FROM monitors m, json_each(m.daily_counts) s;
 
 CREATE TABLE scheduler_state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -155,7 +160,7 @@ CREATE INDEX event_suppressions_monitor ON event_suppressions(monitor_id, starts
 CREATE INDEX event_suppressions_event ON event_suppressions(event_id);
 CREATE INDEX event_suppressions_retention ON event_suppressions(ends_at);
 
-CREATE TRIGGER reset_pending_outage AFTER UPDATE ON monitors
+CREATE TRIGGER reset_pending_outage AFTER UPDATE OF last_checked_at ON monitors
 WHEN NEW.last_checked_at IS NULL AND OLD.last_checked_at IS NOT NULL
 BEGIN
   DELETE FROM monitor_outages WHERE monitor_id = NEW.id;
@@ -181,74 +186,112 @@ BEGIN
     WHERE auto_monitor_id = OLD.id AND status = 'open';
 END;
 
--- The unique check insertion is the only event that advances current state and counters.
--- INSERT OR IGNORE on a replay cannot run this trigger and inflate the aggregates.
--- One accepted check drives statistics AND incidents atomically. The event
--- trigger is guarded against obsolete versions and out-of-order samples; it
--- does not depend on the execution order of separate AFTER INSERT triggers.
-CREATE TRIGGER summarize_check AFTER INSERT ON check_results
+-- Only accepting a current sample changes last_sample_slot. Configuration edits,
+-- replays and late samples therefore cannot publish events or advance a timer.
+CREATE TRIGGER recover_monitor AFTER UPDATE OF last_sample_slot ON monitors
+WHEN NEW.last_sample_slot IS NOT OLD.last_sample_slot AND NEW.last_ok = 1
 BEGIN
-  INSERT INTO daily_stats(monitor_id, day, total, successful)
-  VALUES (NEW.monitor_id, strftime('%Y-%m-%d', NEW.checked_at / 1000, 'unixepoch'), 1, NEW.ok)
-  ON CONFLICT (monitor_id, day) DO UPDATE SET
-    total = total + 1, successful = successful + NEW.ok;
-
-  -- Manual progress may have been added while the probe was running. Publish
-  -- recovery after all existing event writes, even when their clocks coincide.
+  -- Recovery must follow progress posted while this probe was in flight.
   INSERT INTO event_updates(id, event_id, title, body, status, source, created_at)
     SELECT 'recovery-' || e.id, e.id, 'Resolved', '检测已恢复正常。', 'resolved', 'automatic',
       MAX(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), e.updated_at + 1,
         COALESCE((SELECT MAX(u.created_at) + 1 FROM event_updates u WHERE u.event_id = e.id), 0))
-    FROM events e JOIN monitors m ON m.id = e.auto_monitor_id
-    WHERE m.id = NEW.monitor_id AND m.version = NEW.monitor_version AND m.enabled = 1
-      AND (m.last_checked_at IS NULL OR m.last_checked_at <= NEW.checked_at)
-      AND e.status = 'open' AND NEW.ok = 1;
-  UPDATE events SET status = 'resolved', ended_at = NEW.checked_at,
+    FROM events e WHERE e.auto_monitor_id = NEW.id AND e.status = 'open';
+  UPDATE events SET status = 'resolved', ended_at = NEW.last_checked_at,
     updated_at = (SELECT created_at FROM event_updates WHERE id = 'recovery-' || events.id),
-    version = version + 1
-    WHERE auto_monitor_id = NEW.monitor_id AND status = 'open' AND NEW.ok = 1
-      AND EXISTS (SELECT 1 FROM monitors m WHERE m.id = NEW.monitor_id
-        AND m.version = NEW.monitor_version AND m.enabled = 1
-        AND (m.last_checked_at IS NULL OR m.last_checked_at <= NEW.checked_at));
+    version = version + 1 WHERE auto_monitor_id = NEW.id AND status = 'open';
+  DELETE FROM monitor_outages WHERE monitor_id = NEW.id;
+END;
 
-  DELETE FROM monitor_outages WHERE monitor_id = NEW.monitor_id
-    AND EXISTS (SELECT 1 FROM monitors m WHERE m.id = NEW.monitor_id
-      AND m.version = NEW.monitor_version AND m.enabled = 1
-      AND (m.last_checked_at IS NULL OR m.last_checked_at <= NEW.checked_at))
-    AND (NEW.ok = 1 OR (SELECT auto_incident_after_minutes FROM global_settings WHERE id = 1) = 0
-      OR NEW.checked_at - last_failed_at > (SELECT interval_minutes * 120000 FROM monitors WHERE id = NEW.monitor_id)
-      OR EXISTS (SELECT 1 FROM event_suppressions s WHERE s.monitor_id = NEW.monitor_id
-        AND s.starts_at <= NEW.checked_at AND (s.ends_at IS NULL OR s.ends_at > monitor_outages.started_at)));
+CREATE TRIGGER track_failed_monitor AFTER UPDATE OF last_sample_slot ON monitors
+WHEN NEW.last_sample_slot IS NOT OLD.last_sample_slot AND NEW.last_ok = 0
+BEGIN
+  DELETE FROM monitor_outages WHERE monitor_id = NEW.id
+    AND ((SELECT auto_incident_after_minutes FROM global_settings WHERE id = 1) = 0
+      OR NEW.last_checked_at - last_failed_at > NEW.interval_minutes * 120000
+      OR EXISTS (SELECT 1 FROM event_suppressions s WHERE s.monitor_id = NEW.id
+        AND s.starts_at <= NEW.last_checked_at AND (s.ends_at IS NULL OR s.ends_at > monitor_outages.started_at)));
 
   INSERT INTO monitor_outages(monitor_id, started_at, last_failed_at)
-    SELECT m.id, NEW.checked_at, NEW.checked_at FROM monitors m
-    WHERE m.id = NEW.monitor_id AND m.version = NEW.monitor_version AND m.enabled = 1
-      AND (m.last_checked_at IS NULL OR m.last_checked_at <= NEW.checked_at) AND NEW.ok = 0
-      AND (SELECT auto_incident_after_minutes FROM global_settings WHERE id = 1) > 0
-      AND NOT EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = m.id AND status = 'open')
-      AND NOT EXISTS (SELECT 1 FROM event_suppressions s WHERE s.monitor_id = m.id
-        AND s.starts_at <= NEW.checked_at AND (s.ends_at IS NULL OR s.ends_at > NEW.checked_at))
-    ON CONFLICT(monitor_id) DO UPDATE SET last_failed_at = NEW.checked_at;
+    SELECT NEW.id, NEW.last_checked_at, NEW.last_checked_at
+    WHERE (SELECT auto_incident_after_minutes FROM global_settings WHERE id = 1) > 0
+      AND NOT EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = NEW.id AND status = 'open')
+      AND NOT EXISTS (SELECT 1 FROM event_suppressions s WHERE s.monitor_id = NEW.id
+        AND s.starts_at <= NEW.last_checked_at AND (s.ends_at IS NULL OR s.ends_at > NEW.last_checked_at))
+    ON CONFLICT(monitor_id) DO UPDATE SET last_failed_at = NEW.last_checked_at;
 
   INSERT INTO events(id, title, body, type, source, status, started_at, created_at, updated_at, auto_monitor_id)
-    SELECT 'auto-' || m.id || '-' || NEW.scheduled_at, m.name || ' 服务异常',
-      '检测持续失败，恢复后将自动更新。',
-      'incident', 'automatic', 'open', o.started_at, NEW.checked_at, NEW.checked_at, m.id
-    FROM monitors m JOIN monitor_outages o ON o.monitor_id = m.id
-    WHERE m.id = NEW.monitor_id AND m.version = NEW.monitor_version AND m.enabled = 1
-      AND (m.last_checked_at IS NULL OR m.last_checked_at <= NEW.checked_at) AND NEW.ok = 0
-      AND (SELECT auto_incident_after_minutes FROM global_settings WHERE id = 1) > 0
-      AND NEW.checked_at - o.started_at >= (SELECT auto_incident_after_minutes * 60000 FROM global_settings WHERE id = 1)
-      AND NOT EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = m.id AND status = 'open');
+    SELECT 'auto-' || NEW.id || '-' || NEW.last_sample_slot, NEW.name || ' 服务异常',
+      '检测持续失败，恢复后将自动更新。', 'incident', 'automatic', 'open',
+      o.started_at, NEW.last_checked_at, NEW.last_checked_at, NEW.id
+    FROM monitor_outages o, global_settings g
+    WHERE o.monitor_id = NEW.id AND g.id = 1 AND g.auto_incident_after_minutes > 0
+      AND NEW.last_checked_at - o.started_at >= g.auto_incident_after_minutes * 60000
+      AND NOT EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = NEW.id AND status = 'open');
   INSERT INTO event_monitors(event_id, monitor_key, monitor_id, monitor_name)
-    SELECT e.id, m.id, m.id, m.name FROM events e JOIN monitors m ON m.id = e.auto_monitor_id
-    WHERE e.id = 'auto-' || NEW.monitor_id || '-' || NEW.scheduled_at;
-  DELETE FROM monitor_outages WHERE monitor_id = NEW.monitor_id
-    AND EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = NEW.monitor_id AND status = 'open');
+    SELECT id, NEW.id, NEW.id, NEW.name FROM events WHERE id = 'auto-' || NEW.id || '-' || NEW.last_sample_slot;
+  DELETE FROM monitor_outages WHERE monitor_id = NEW.id
+    AND EXISTS (SELECT 1 FROM events WHERE auto_monitor_id = NEW.id AND status = 'open');
+END;
 
-  UPDATE monitors SET last_checked_at = NEW.checked_at, last_ok = NEW.ok,
-    last_latency_ms = NEW.latency_ms, last_error_code = NEW.error_code,
-    next_check_at = NEW.scheduled_at + interval_minutes * 60000
-  WHERE id = NEW.monitor_id AND version = NEW.monitor_version
-    AND (last_checked_at IS NULL OR last_checked_at <= NEW.checked_at);
+-- On a normal chronological append the existing expiry hint is already early
+-- enough. Only initialization and late checks can introduce an earlier date.
+CREATE TRIGGER index_stats_expiry AFTER UPDATE OF last_accepted_slot ON monitors
+WHEN NEW.oldest_stats_day IS NULL OR NEW.last_sample_slot IS OLD.last_sample_slot
+  OR NEW.last_checked_at < NEW.oldest_stats_day * 86400000
+BEGIN
+  UPDATE monitors SET oldest_stats_day = first_day
+    FROM (SELECT MIN(value ->> 0) AS first_day FROM json_each(NEW.daily_counts))
+    WHERE id = NEW.id AND oldest_stats_day IS NOT first_day;
+END;
+
+-- A retry can finish in another UTC hour. Only an older, distinct scheduled
+-- slot needs to look inside this monitor's retained hours for an earlier copy.
+CREATE TRIGGER record_check INSTEAD OF INSERT ON check_results
+WHEN EXISTS (
+  SELECT 1 FROM monitors m
+  WHERE m.id = NEW.monitor_id AND m.version = NEW.monitor_version AND m.enabled = 1
+    AND CASE
+      WHEN m.last_accepted_slot IS NULL OR NEW.scheduled_at > m.last_accepted_slot THEN 1
+      WHEN NEW.scheduled_at = m.last_accepted_slot THEN 0
+      ELSE NOT EXISTS (SELECT 1 FROM check_hours h WHERE h.monitor_id = m.id
+        AND json_type(h.samples, '$."' || CAST(NEW.scheduled_at AS INTEGER) || '"') IS NOT NULL)
+    END
+)
+BEGIN
+  -- D1 numeric bindings arrive as REAL. A view has no column affinity.
+  SELECT RAISE(ABORT, 'invalid check result')
+    WHERE NEW.scheduled_at IS NOT CAST(NEW.scheduled_at AS INTEGER) OR NEW.scheduled_at IS NULL
+      OR NEW.checked_at IS NOT CAST(NEW.checked_at AS INTEGER) OR NEW.checked_at IS NULL
+      OR NEW.ok IS NULL OR NEW.ok NOT IN (0, 1)
+      OR NEW.latency_ms IS NOT CAST(NEW.latency_ms AS INTEGER) OR NEW.latency_ms IS NULL OR NEW.latency_ms < 0;
+
+  INSERT INTO check_hours(monitor_id, hour_start, samples)
+    SELECT NEW.monitor_id, NEW.checked_at - offset,
+      json_object(printf('%lld', NEW.scheduled_at), json_array(CAST(NEW.monitor_version AS INTEGER),
+        offset, CAST(NEW.ok AS INTEGER), CAST(NEW.latency_ms AS INTEGER), CAST(NEW.http_status AS INTEGER), NEW.error_code))
+    FROM (SELECT (CAST(NEW.checked_at AS INTEGER) % 3600000 + 3600000) % 3600000 AS offset) WHERE true
+    ON CONFLICT(monitor_id, hour_start) DO UPDATE SET samples = json_patch(samples, excluded.samples);
+
+  -- A late check still contributes to its day. A modulo collision with a
+  -- newer date must never replace that newer date's counters.
+  UPDATE monitors SET
+    daily_counts = (
+      SELECT CASE WHEN (cell ->> 0) > day THEN daily_counts
+        ELSE json_set(daily_counts, path, json_array(day,
+          1 + CASE WHEN (cell ->> 0) = day THEN cell ->> 1 ELSE 0 END,
+          CAST(NEW.ok AS INTEGER) + CASE WHEN (cell ->> 0) = day THEN cell ->> 2 ELSE 0 END))
+      END
+      FROM (SELECT day, path, json_extract(daily_counts, path) AS cell
+        FROM (SELECT day, '$."' || ((day % 90 + 90) % 90) || '"' AS path
+          FROM (SELECT CAST(NEW.checked_at AS INTEGER) / 86400000 - (NEW.checked_at % 86400000 < 0) AS day)))
+    ),
+    last_accepted_slot = MAX(COALESCE(last_accepted_slot, NEW.scheduled_at), NEW.scheduled_at),
+    (last_sample_slot, last_checked_at, last_ok, last_latency_ms, last_error_code, next_check_at) = (
+      SELECT NEW.scheduled_at, NEW.checked_at, NEW.ok, NEW.latency_ms, NEW.error_code, NEW.scheduled_at + interval_minutes * 60000
+      WHERE last_checked_at IS NULL OR last_checked_at <= NEW.checked_at
+      UNION ALL SELECT last_sample_slot, last_checked_at, last_ok, last_latency_ms, last_error_code, next_check_at
+      WHERE last_checked_at > NEW.checked_at
+    )
+  WHERE id = NEW.monitor_id;
 END;

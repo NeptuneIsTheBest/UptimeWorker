@@ -65,19 +65,19 @@ tests/
 
 HTTP requests pass through security headers, request-size limits, and Access authentication before reaching feature routes. Only explicitly listed public GET endpoints use caching; admin endpoints and error responses are not cached. Admin pages return SPA assets through the same authentication entry point while preserving the original navigation URL.
 
-Public monitor queries select display fields without loading probe configuration. Status aggregation groups daily rows by monitor once and shares one 90-day UTC date sequence across all monitors. Public events combine all open events with the latest 20 closed events through partial indexes; monitor-specific queries start with indexed associations. Parents, associations, and full progress are read in one transactional batch and grouped once for assembly.
+The status page reads monitor display fields, counters and group order in one D1 snapshot. Each monitor stores up to 90 UTC days of counts. The Worker matches the date in each slot to the requested day and computes 30-day uptime from the sum of successful and completed checks. Public event queries use partial indexes for open events and the latest 20 closed events. Monitor-specific queries start with indexed associations. Each event, its associations and its full progress are read in one transaction.
 
 The scheduler acquires a D1 lease and reads settings and enabled, due monitors in one `DB.batch`. The query uses `monitors_due`, orders by `next_check_at, id`, and applies the configured batch limit. Immediate tests reuse snapshot reading and probes for one monitor. Failed reads do not run checks or generate samples.
 
 The shared performance module supplies validation, platform baselines, and budget rules to both the scheduler and frontend estimates. Deferred checks retain their due times; internal errors schedule a retry for the next minute without changing status or history. Neither produces a failed sample. A 240-second lease prevents overlapping runs. Budget calculations are documented in the [capacity model](#scheduling-and-capacity-model).
 
-Result writes recheck monitor versions, enabled state, and the lease. Detailed checks use a `(monitor_id, scheduled_at)` primary key in a `WITHOUT ROWID` table, avoiding a separate unique index while preventing duplicate counting. Time indexes support history reads and bounded cleanup by the same composite key. Triggers update statistics and automatic incidents in the sample-write transaction using current rules. Event writes use version checks and private write tokens to keep status, associations, updates, and suppression intervals consistent across concurrent changes.
+Result writes verify the lease, monitor version and enabled state. Each monitor stores its greatest accepted scheduling slot. Equal slots are replays. For an earlier slot the database checks that monitor’s retained hours for the original schedule key. An accepted result updates one hourly detail row and the monitor’s day counters in a single transaction. Only a current result advances the displayed state and incident lifecycle. Event edits use version checks and private write tokens.
 
 `worker/features/ordering` validates the complete member set and original versions and positions in a materialized snapshot, then commits the requested order with one atomic UPDATE. Service order is independent of the monitor configuration version, preserving in-flight results. The frontend shares `useReorder` and `SortControls`; `useRemote.suspend` cancels old reads and pauses refreshes during reordering, then merges the saved response and resumes.
 
 Ungrouped's position is stored in the `__ungrouped__` system record in `monitor_groups`; monitor membership remains null. The API returns separate `ungrouped` metadata, and `shared/groups/ordering` merges it with regular groups using the database's ordering rules.
 
-Each run cleans up at most 500 expired detailed checks, 100 expired daily aggregates, and 100 expired suppression records. Retention periods and aggregation rules are described under [statistics and retention](#statistics-and-retention).
+Each run removes up to 500 expired hourly rows and 100 expired suppression records. An index on the oldest statistics day selects up to 100 monitors for pruning, including paused monitors. A sweep recomputes the earliest retained day for each selected monitor. See [statistics and retention](#statistics-and-retention).
 
 Event association validation uses one JSON parameter with `json_each` to stay within D1's limit of 100 bound parameters. A successful scheduler run with results normally makes 4 D1 calls: lease acquisition, snapshot, results, and cleanup/completion. Completion releases the lease; only unfinished runs need the fallback release. Each `DB.batch` counts as one call regardless of its statement count. Call counts do not measure D1 row usage: capacity planning must also account for indexes, triggers, CPU, and cleanup backlog.
 
@@ -91,15 +91,15 @@ The scheduler and estimator share `createProbeBudget`. Each HTTP check reserves 
 
 The estimator includes enabled monitors and assumes they complete on schedule:
 
-| Metric                      | Calculation                                                  |
-| --------------------------- | ------------------------------------------------------------ |
-| Daily checks                | `Σ(1440 / intervalMinutes)`                                  |
-| Average checks per minute   | Daily checks / 1440                                          |
-| HTTP requests per day       | 1–4 times daily HTTP checks; excludes TCP                    |
-| Seven-day samples           | Daily checks × 7                                             |
-| Minimum base writes per day | Daily checks × 3: check row, daily aggregate, monitor status |
+| Metric                      | Calculation                                                      |
+| --------------------------- | ---------------------------------------------------------------- |
+| Daily checks                | `Σ(1440 / intervalMinutes)`                                      |
+| Average checks per minute   | Daily checks / 1440                                              |
+| HTTP requests per day       | 1–4 times daily HTTP checks; excludes TCP                        |
+| Seven-day samples           | Daily checks × 7                                                 |
+| Minimum base writes per day | Daily checks × 2 (hourly detail and monitor state with counters) |
 
-Manual tests are outside this model. Base writes exclude indexes, event transitions, cleanup, and other API traffic. The D1 warning compares this lower bound with 80% of the Free daily allowance or a 30-day projection against the Paid monthly included allowance. Use actual account metrics for billing and capacity decisions.
+The base estimate covers the two data rows per scheduled result. In local D1, a normal success in an existing hour writes 3 rows including the scheduling index. The first sample in a subsequent hour writes 4. Lease acquisition and completion, incident transitions, and retention cleanup have additional costs. The warning compares the daily floor with 80% of the Free daily allowance or a 30-day projection with 80% of the Paid monthly allowance. [Measured scenarios](development.md#performance-benchmarks)
 
 The peak simulation makes all enabled monitors due at time zero, orders equal due times by ID, assumes each check exhausts its timeout, and assigns each admitted check to the earliest available concurrency lane. Configuration reads add no simulated latency. The candidate duration upper bound is `ceil(candidate count / concurrency) × maximum timeout`. Capacity indicators show near-limit at 80–100%, and over-budget above 100%. Peak deferrals can span several runs; average demand above the per-minute batch limit means the target frequency cannot be sustained.
 
@@ -123,7 +123,7 @@ Only subrequest and D1 write budgets are stored in `PLATFORM_LIMITS`, since thos
 - Overall status and metrics cover all services, independently of display filters. A data-fetch error takes priority, followed by open incidents, down services or stale data, then started maintenance that remains open. Future maintenance and closed events do not affect overall status. Healthy counts use check status; average latency uses the latest non-null latency of services currently up.
 - A monitor is unknown before its first check, paused when disabled, and stale after more than two configured intervals without a new result. The browser updates staleness between API refreshes. Infrastructure failures create neither success nor failure samples.
 - HTTP latency includes redirects and final response handling. Keyword checks read the body within the same timeout and latency measurement. TCP latency measures connection establishment, without TLS, database queries, or application-protocol validation. Cloudflare selects the execution location; there are no fixed-city or multi-region probes.
-- Timestamps are UTC milliseconds; daily bars use UTC dates and displayed check times use the browser time zone. Detailed samples are retained for seven days and daily aggregates for 90 UTC days including today. Detail responses contain all samples from the last 24 hours. Bounded cleanup can take several runs after downtime.
+- All sample timestamps are UTC milliseconds. Detail queries read up to 25 hour rows and return every sample inside the inclusive 24-hour interval in chronological order. Raw data is reclaimed when its entire UTC hour is older than seven days. With cleanup caught up, a sample can stay on disk for less than an extra hour. Daily statistics cover the 90 UTC days through today. After downtime the scheduler drains the cleanup backlog in batches.
 - Editing preserves history. Changes to probe parameters reset the current status, schedule, and unpublished outage timer; name or group changes preserve them. Deleting a monitor cascades to its checks and daily aggregates while preserving event records.
 
 ## Event lifecycle

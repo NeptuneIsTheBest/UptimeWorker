@@ -1,6 +1,5 @@
-import { groupBy } from '../../../shared/collections';
 import type { DailyStat, PublicMonitor } from '../../../shared/monitors/types';
-import { DAY, dayStart, utcDay } from '../../lib/time';
+import { DAY, utcDay } from '../../lib/time';
 import { currentStatus } from '../monitors/repository';
 import type { MonitorRow } from '../monitors/types';
 
@@ -15,38 +14,34 @@ export type PublicMonitorRow = Pick<
   | 'last_checked_at'
   | 'last_ok'
   | 'last_latency_ms'
->;
+> & { daily_counts: string };
 
-export interface DailyRow {
-  monitor_id: string;
-  day: string;
-  total: number;
-  successful: number;
-}
-
-export function publicMonitors(
-  rows: readonly PublicMonitorRow[],
-  daily: readonly DailyRow[],
-  now: number,
-): PublicMonitor[] {
-  const today = dayStart(now);
-  const dates = Array.from({ length: 90 }, (_, index) => utcDay(today - (89 - index) * DAY));
-  const byMonitor = groupBy(daily, (stat) => stat.monitor_id);
+export function publicMonitors(rows: readonly PublicMonitorRow[], now: number): PublicMonitor[] {
+  const today = Math.floor(now / DAY);
+  const dates = Array.from({ length: 90 }, (_, index) => {
+    const day = today - 89 + index;
+    return { day, slot: ((day % 90) + 90) % 90, label: utcDay(day * DAY) };
+  });
   return rows.map((row) => {
-    const indexed = new Map(byMonitor.get(row.id)?.map((stat) => [stat.day, stat]));
+    const counts: Record<string, [day: number, total: number, successful: number]> = JSON.parse(
+      row.daily_counts,
+    );
     let total = 0;
     let successful = 0;
-    const days: DailyStat[] = dates.map((day, index) => {
-      const stat = indexed.get(day);
-      if (index >= 60 && stat) {
-        total += stat.total;
-        successful += stat.successful;
+    const days: DailyStat[] = dates.map(({ day, slot, label }, index) => {
+      const cell = counts[slot];
+      const matches = cell?.[0] === day;
+      const dayTotal = matches ? cell[1] : 0;
+      const daySuccessful = matches ? cell[2] : 0;
+      if (index >= 60) {
+        total += dayTotal;
+        successful += daySuccessful;
       }
       return {
-        day,
-        total: stat?.total ?? 0,
-        successful: stat?.successful ?? 0,
-        uptime: stat?.total ? (stat.successful / stat.total) * 100 : null,
+        day: label,
+        total: dayTotal,
+        successful: daySuccessful,
+        uptime: dayTotal ? (daySuccessful / dayTotal) * 100 : null,
       };
     });
     return {

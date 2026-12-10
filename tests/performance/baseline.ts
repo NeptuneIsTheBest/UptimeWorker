@@ -1,7 +1,14 @@
 import type { PublicMonitor } from '../../src/shared/monitors/types';
 import { currentStatus } from '../../src/worker/features/monitors/repository';
-import type { DailyRow, PublicMonitorRow } from '../../src/worker/features/status/aggregation';
+import type { PublicMonitorRow } from '../../src/worker/features/status/aggregation';
 import { DAY, dayStart, utcDay } from '../../src/worker/lib/time';
+
+export interface DailyRow {
+  monitor_id: string;
+  day: string;
+  total: number;
+  successful: number;
+}
 
 // Retain the original aggregation as a correctness and timing baseline.
 export function baselineMonitors(rows: PublicMonitorRow[], daily: DailyRow[], now: number): PublicMonitor[] {

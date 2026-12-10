@@ -1,10 +1,15 @@
 import type { AdminMonitor, MonitorConfig, MonitorStatus } from '../../../shared/monitors/types';
-import type { MonitorRow } from './types';
+import type { AdminMonitorRow, MonitorRow, ProbeMonitorRow } from './types';
 import { parseMonitorConfig } from '../../../shared/monitors/validation';
 import { assertGroup } from '../groups/repository';
 import { UNGROUPED_ID } from '../../../shared/groups/types';
 
-export function monitorConfig(row: MonitorRow): MonitorConfig {
+export const probeMonitorColumns =
+  'm.id, m.name, m.group_id, m.type, m.config_json, m.interval_minutes, m.timeout_seconds, m.enabled, m.version';
+const adminMonitorColumns = `${probeMonitorColumns}, m.sort_order,
+  m.last_checked_at, m.last_ok, m.last_latency_ms, m.last_error_code`;
+
+export function monitorConfig(row: ProbeMonitorRow): MonitorConfig {
   return parseMonitorConfig({
     ...JSON.parse(row.config_json),
     name: row.name,
@@ -24,7 +29,7 @@ export function currentStatus(
   if (now - row.last_checked_at > row.interval_minutes * 120_000) return 'stale';
   return row.last_ok === 1 ? 'up' : 'down';
 }
-export function adminMonitor(row: MonitorRow, now = Date.now()): AdminMonitor {
+export function adminMonitor(row: AdminMonitorRow, now = Date.now()): AdminMonitor {
   return {
     ...monitorConfig(row),
     id: row.id,
@@ -37,16 +42,22 @@ export function adminMonitor(row: MonitorRow, now = Date.now()): AdminMonitor {
   };
 }
 export async function findMonitor(db: D1Database, id: string) {
-  return db.prepare('SELECT * FROM monitors WHERE id = ?').bind(id).first<MonitorRow>();
+  return db
+    .prepare(
+      `SELECT ${adminMonitorColumns}, m.created_at, m.updated_at, m.next_check_at
+    FROM monitors m WHERE m.id = ?`,
+    )
+    .bind(id)
+    .first<MonitorRow>();
 }
 export async function listMonitors(db: D1Database) {
-  return (await db.prepare(orderedMonitorsQuery).all<MonitorRow>()).results;
+  return (await db.prepare(orderedMonitorsQuery).all<AdminMonitorRow>()).results;
 }
 export const monitorsInDisplayOrder = `FROM monitors m
   LEFT JOIN monitor_groups g ON g.id = COALESCE(m.group_id, '${UNGROUPED_ID}')
   ORDER BY g.id IS NULL, g.sort_order, g.id = '${UNGROUPED_ID}', g.created_at, g.id,
     m.sort_order, m.created_at, m.id`;
-export const orderedMonitorsQuery = `SELECT m.* ${monitorsInDisplayOrder}`;
+export const orderedMonitorsQuery = `SELECT ${adminMonitorColumns} ${monitorsInDisplayOrder}`;
 export async function createMonitor(
   db: D1Database,
   config: MonitorConfig,

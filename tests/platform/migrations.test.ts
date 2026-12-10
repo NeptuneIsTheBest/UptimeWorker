@@ -45,6 +45,7 @@ it('initializes settings, scheduler state and Ungrouped on an empty database', a
   ]);
   for (const table of [
     'monitors',
+    'check_hours',
     'check_results',
     'daily_stats',
     'events',
@@ -111,27 +112,31 @@ it.each([
   expect(JSON.stringify(plan.results)).toContain(index);
 });
 
-it('stores checks by their natural key and retains indexed history and bounded cleanup', async () => {
+it('stores hours by monitor and time and uses indexes for history and bounded cleanup', async () => {
   const db = fixture.db;
   const table = await db
-    .prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'check_results'")
+    .prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'check_hours'")
     .first<string>('sql');
   expect(table).toContain('WITHOUT ROWID');
-  const columns = (await db.prepare('PRAGMA table_info(check_results)').all()).results;
+  const columns = (await db.prepare('PRAGMA table_info(check_hours)').all()).results;
   expect(columns.some((column) => column.name === 'id')).toBe(false);
   expect(columns.filter((column) => column.pk).map((column) => column.name)).toEqual([
     'monitor_id',
-    'scheduled_at',
+    'hour_start',
   ]);
   expect(await db.prepare("SELECT name FROM sqlite_schema WHERE name = 'monitors_group'").first()).toBeNull();
   for (const [index, query] of [
     [
-      'checks_monitor_time',
-      "SELECT checked_at FROM check_results WHERE monitor_id = 'm' AND checked_at >= 0 ORDER BY checked_at DESC",
+      'PRIMARY KEY',
+      "SELECT hour_start, samples FROM check_hours WHERE monitor_id = 'm' AND hour_start BETWEEN 0 AND 3600000 ORDER BY hour_start",
     ],
     [
       'checks_retention',
-      'SELECT monitor_id, scheduled_at FROM check_results WHERE checked_at < 100 ORDER BY checked_at LIMIT 500',
+      'SELECT monitor_id, hour_start FROM check_hours WHERE hour_start < 100 ORDER BY hour_start LIMIT 500',
+    ],
+    [
+      'monitors_stats_expiry',
+      'SELECT id FROM monitors WHERE oldest_stats_day < 100 ORDER BY oldest_stats_day LIMIT 100',
     ],
     ['events_open_recent', "SELECT * FROM events WHERE status = 'open' ORDER BY updated_at DESC, id DESC"],
     [

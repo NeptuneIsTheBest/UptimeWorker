@@ -2,22 +2,21 @@ import { UNGROUPED_ID, type GroupListing, type MonitorGroup } from '../../../sha
 import { ValidationError } from '../../../shared/errors';
 import { ConflictError } from '../../errors';
 
-async function allGroups(db: D1Database): Promise<MonitorGroup[]> {
-  return (
-    await db
-      .prepare(
-        `SELECT id, name, sort_order AS sortOrder, version FROM monitor_groups
-        ORDER BY sort_order, id = '${UNGROUPED_ID}', created_at, id`,
-      )
-      .all<MonitorGroup>()
-  ).results;
+export function prepareGroupOrder(db: D1Database) {
+  return db.prepare(`SELECT id, name, sort_order AS sortOrder, version FROM monitor_groups
+    ORDER BY sort_order, id = '${UNGROUPED_ID}', created_at, id`);
 }
 export async function listGroups(db: D1Database): Promise<MonitorGroup[]> {
-  return (await allGroups(db)).filter((group) => group.id !== UNGROUPED_ID);
+  return (await prepareGroupOrder(db).all<MonitorGroup>()).results.filter(
+    (group) => group.id !== UNGROUPED_ID,
+  );
 }
 
 export async function listGroupOrder(db: D1Database): Promise<GroupListing> {
-  const rows = await allGroups(db);
+  return groupListing((await prepareGroupOrder(db).all<MonitorGroup>()).results);
+}
+
+export function groupListing(rows: MonitorGroup[]): GroupListing {
   const system = rows.find((group) => group.id === UNGROUPED_ID);
   if (!system) throw new Error('Ungrouped display order is unavailable');
   return {

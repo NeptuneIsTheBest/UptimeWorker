@@ -1,13 +1,17 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { listEvents, listPublicEvents } from '../../src/worker/features/events/repository';
+import { publicMonitors, type PublicMonitorRow } from '../../src/worker/features/status/aggregation';
+import { getHistory, getStatus } from '../../src/worker/features/status/queries';
+import { runScheduled } from '../../src/worker/features/monitors/scheduler';
+import { DAY, HOUR, utcDay } from '../../src/worker/lib/time';
 import {
-  publicMonitors,
-  type DailyRow,
-  type PublicMonitorRow,
-} from '../../src/worker/features/status/aggregation';
-import { getStatus } from '../../src/worker/features/status/queries';
-import { DAY } from '../../src/worker/lib/time';
-import { databaseFixture, environment, httpConfig, resetDatabase, timestamp } from '../support/fixtures';
+  databaseFixture,
+  environment,
+  httpConfig,
+  resetDatabase,
+  success,
+  timestamp,
+} from '../support/fixtures';
 import { baselineMonitors, baselinePublicEvents, medianMs } from './baseline';
 import { wrapDatabase } from '../support/database';
 
@@ -51,34 +55,68 @@ describe('resource usage on isolated D1 data', () => {
     'aggregates %s monitors with 90 daily rows each without changing the response',
     async (count) => {
       await seedMonitors(count);
-      await fixture.db
-        .prepare(
-          `WITH RECURSIVE days(n) AS (
-      VALUES(0) UNION ALL SELECT n + 1 FROM days WHERE n < 89
-    ) INSERT INTO daily_stats(monitor_id, day, total, successful)
-      SELECT id, strftime('%Y-%m-%d', (? - (89 - n) * ?) / 1000, 'unixepoch'), 1440, 1439
-      FROM monitors CROSS JOIN days`,
-        )
-        .bind(timestamp, DAY)
-        .run();
+      const today = Math.floor(timestamp / DAY);
+      const days = Array.from({ length: 90 }, (_, i) => today - 89 + i);
+      const packed = (successful: number) =>
+        JSON.stringify(Object.fromEntries(days.map((day) => [day % 90, [day, 1440, successful]])));
+      const ids = Array.from({ length: count }, (_, i) => `m${String(i).padStart(4, '0')}`);
+      const sample = fixture.db.prepare(`INSERT INTO check_results
+        (monitor_id, monitor_version, scheduled_at, checked_at, ok, latency_ms, http_status)
+        VALUES (?, 1, ?2, ?2, 1, 42, 200)`);
+      await fixture.db.batch([
+        sample.bind(ids[0], timestamp),
+        sample.bind(ids[count - 1], timestamp),
+        fixture.db
+          .prepare(
+            `UPDATE monitors SET daily_counts = CASE WHEN CAST(substr(id, 2) AS INTEGER) % 2 = 0
+          THEN ? ELSE ? END, oldest_stats_day = ?`,
+          )
+          .bind(packed(1439), packed(1000), days[0]),
+      ]);
       const { db, batches } = captureBatches();
       const response = await getStatus(environment(db), timestamp);
       const snapshot = batches.find((batch) => batch.length === 2)!;
       const rows = snapshot[0].results as unknown as PublicMonitorRow[];
-      const daily = snapshot[1].results as unknown as DailyRow[];
-      expect(response.monitors).toEqual(baselineMonitors(rows, daily, timestamp));
+      const daily = ids.flatMap((id, i) =>
+        days.map((day) => ({
+          monitor_id: id,
+          day: utcDay(day * DAY),
+          total: 1440,
+          successful: i % 2 ? 1000 : 1439,
+        })),
+      );
+      const expected = baselineMonitors(rows, daily, timestamp);
+      expect(response).toEqual({
+        groups: [],
+        ungrouped: { id: '__ungrouped__', sortOrder: 0 },
+        events: [],
+        siteName: 'Test Status',
+        generatedAt: timestamp,
+        pageRefreshSeconds: 30,
+        monitors: expected,
+      });
       expect(response.monitors).toHaveLength(count);
       expect(rows[0]).not.toHaveProperty('config_json');
       expect(rows[0]).not.toHaveProperty('timeout_seconds');
-      expect(daily).toHaveLength(count * 90);
+      expect(snapshot[0].meta.rows_read).toBeLessThanOrEqual(count * 4);
+      for (const index of [0, count - 1]) {
+        expect(await getHistory(environment(db), ids[index], timestamp)).toEqual({
+          events: [],
+          siteName: 'Test Status',
+          pageRefreshSeconds: 30,
+          generatedAt: timestamp,
+          monitor: expected[index],
+          checks: [success(timestamp)],
+        });
+      }
       console.info(
         JSON.stringify({
           benchmark: 'status_aggregation',
           monitors: count,
           dailyRows: daily.length,
           baselineMs: medianMs(() => baselineMonitors(rows, daily, timestamp)),
-          optimizedMs: medianMs(() => publicMonitors(rows, daily, timestamp)),
-          snapshotRowsRead: snapshot.reduce((sum, query) => sum + query.meta.rows_read, 0),
+          optimizedMs: medianMs(() => publicMonitors(rows, timestamp)),
+          snapshotRowsRead: snapshot[0].meta.rows_read,
           snapshotRowsWritten: snapshot.reduce((sum, query) => sum + query.meta.rows_written, 0),
         }),
       );
@@ -168,28 +206,47 @@ describe('resource usage on isolated D1 data', () => {
     );
   });
 
-  it('writes six rows per ordinary same-day success, with no writes on replay', async () => {
+  it('measures same-hour writes, rollover, replay, incident transitions and whole-hour expiry', async () => {
     await seedMonitors(1);
-    const insert = fixture.db.prepare(`INSERT OR IGNORE INTO check_results
+    const insert = fixture.db.prepare(`INSERT INTO check_results
       (monitor_id, monitor_version, scheduled_at, checked_at, ok, latency_ms)
-      VALUES ('m0000', 1, ?, ?, 1, 42)`);
-    const first = await insert.bind(timestamp, timestamp).run();
-    const next = timestamp + 60_000;
-    const steady = await insert.bind(next, next).run();
-    const replay = await insert.bind(next, next).run();
-    expect(steady.meta.rows_written).toBe(6);
+      VALUES ('m0000', 1, ?1, ?1, ?2, 42)`);
+    const record = (minute: number, ok = true) => insert.bind(timestamp + minute * 60_000, Number(ok)).run();
+    const first = await record(0);
+    const steady = await record(1);
+    const replay = await record(1);
+    expect(steady.meta.rows_written).toBeGreaterThan(0);
+    expect(steady.meta.rows_written).toBeLessThanOrEqual(3);
     expect(replay.meta.rows_written).toBe(0);
     expect(await fixture.db.prepare('SELECT total, successful FROM daily_stats').first()).toEqual({
       total: 2,
       successful: 2,
     });
+    const newHour = await record(60);
+    const outage = await record(61, false);
+    for (let minute = 62; minute < 66; minute++) await record(minute, false);
+    const incident = await record(66, false);
+    const recovery = await record(67);
+    expect(await fixture.db.prepare('SELECT status FROM events').first('status')).toBe('resolved');
+    const { db, batches } = captureBatches();
+    await fixture.db.prepare('UPDATE monitors SET enabled = 0').run();
+    const expired = timestamp + 7 * DAY + 2 * HOUR;
+    await runScheduled(
+      { DB: db },
+      expired,
+      async () => success(),
+      () => expired,
+    );
+    const cleanup = batches.find((batch) => batch.length === 4)![1];
+    expect(await fixture.db.prepare('SELECT COUNT(*) AS n FROM check_hours').first('n')).toBe(0);
     console.info(
       JSON.stringify({
-        benchmark: 'successful_check',
-        firstDayRowsWritten: first.meta.rows_written,
-        sameDayRowsRead: steady.meta.rows_read,
-        sameDayRowsWritten: steady.meta.rows_written,
-        replayRowsWritten: replay.meta.rows_written,
+        benchmark: 'check_lifecycle',
+        ...Object.fromEntries(
+          Object.entries({ first, steady, replay, newHour, outage, incident, recovery, cleanup }).map(
+            ([name, { meta }]) => [name, { read: meta.rows_read, written: meta.rows_written }],
+          ),
+        ),
       }),
     );
   });

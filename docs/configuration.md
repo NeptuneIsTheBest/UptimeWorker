@@ -73,7 +73,7 @@ Leave the token blank to keep it. When changing the token or monitor domains, up
 
 The status page shows current service health, 30-day uptime, and 90 days of daily history. Uptime is the share of successful checks. Days use UTC; individual check times use your browser's time zone.
 
-Monitor details show response times and all checks from the last 24 hours. Detailed checks are retained for 7 days, daily summaries for 90 days, and events indefinitely. Before the first check, a monitor shows **Awaiting checks**; after two check intervals without an update, it shows **Stale data**.
+Monitor details show response times and all checks from the last 24 hours. Raw checks are retained for seven days and reclaimed by whole UTC hour. Daily summaries cover 90 days and events are kept indefinitely. Before the first check a monitor shows **Awaiting checks**. After two check intervals without an update it shows **Stale data**.
 
 See [statistics and retention](architecture.md#statistics-and-retention) for aggregation formulas and status rules.
 
